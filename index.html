@@ -98,3 +98,89 @@
 </script>
 </body>
 </html>
+function getBrng(s, e) {
+        const y = Math.sin((e.lng - s.lng) * Math.PI / 180) * Math.cos(e.lat * Math.PI / 180);
+        const x = Math.cos(s.lat * Math.PI / 180) * Math.sin(e.lat * Math.PI / 180) - Math.sin(s.lat * Math.PI / 180) * Math.cos(e.lat * Math.PI / 180) * Math.cos((e.lng - s.lng) * Math.PI / 180);
+        return (Math.atan2(y, x) * 180 / Math.PI + 360) % 360;
+    }
+
+    async function findCity() {
+        const val = document.getElementById('citySearch').value;
+        const r = await fetch(https://nominatim.openstreetmap.org/search?format=json&q=${val});
+        const d = await r.json();
+        if(d[0]) map.flyTo({center: [parseFloat(d[0].lon), parseFloat(d[0].lat)], zoom: 9});
+    }
+
+    function toggleMarkerMode() {
+        markerMode = !markerMode;
+        document.getElementById('markerBtn').classList.toggle('active');
+        document.getElementById('markerBtn').innerText = markerMode ? "КЛІКНІТЬ НА ЦІЛЬ" : "🖌️ МАЛЮВАТИ ВЕКТОР";
+    }
+
+    map.on('click', e => {
+        if(!isAdmin) return;
+        if(markerMode && lastUavId) {
+            db.ref('v26_mobile/' + lastUavId).once('value', snap => {
+                const u = snap.val();
+                if(u) {
+                    const brng = getBrng({lat: u.lat, lng: u.lng}, {lat: e.lngLat.lat, lng: e.lngLat.lng});
+                    // Вектор зберігається з ID дрона, щоб їх було легко пов'язати
+                    db.ref('vectors/' + lastUavId).set({ start: [u.lng, u.lat], end: [e.lngLat.lng, e.lngLat.lat] });
+                    db.ref('v26_mobile/' + lastUavId).update({ brng: brng });
+                }
+            });
+            markerMode = false;
+            document.getElementById('markerBtn').classList.remove('active');
+        } else {
+            const id = 'u-' + Date.now();
+            lastUavId = id;
+            db.ref('v26_mobile/' + id).set({ lat: e.lngLat.lat, lng: e.lngLat.lng, type: 'shahed', brng: 0 });
+        }
+    });
+
+    db.ref('v26_mobile').on('value', snap => {
+        const data = snap.val() || {};
+        Object.keys(markers).forEach(id => { if(!data[id]) { markers[id].remove(); delete markers[id]; } });
+        for(let id in data) {
+            const t = data[id];
+            if(!markers[id]) {
+                const el = document.createElement('div');
+                el.className = 'uav-marker';
+                el.innerHTML = <img src="./icons/${t.type}.png" class="uav-img" style="transform: rotate(${t.brng || 0}deg)" onerror="this.src='https://cdn-icons-png.flaticon.com/512/2590/2590500.png'">;
+                el.onclick = (ev) => { 
+                    ev.stopPropagation(); 
+                    lastUavId = id; 
+                    if(isAdmin && !markerMode) {
+                        db.ref('v26_mobile/'+id).remove();
+                        db.ref('vectors/'+id).remove(); // Видаляємо вектор разом з дроном
+                    }
+                };
+                markers[id] = new maplibregl.Marker({element: el}).setLngLat([t.lng, t.lat]).addTo(map);
+            } else {
+                markers[id].setLngLat([t.lng, t.lat]);
+                markers[id].getElement().querySelector('img').style.transform = rotate(${t.brng || 0}deg);
+            }
+        }
+        document.getElementById('cnt').innerText = Object.keys(data).length.toString().padStart(2, '0');
+    });
+
+    db.ref('vectors').on('value', snap => {
+        const data = snap.val() || {};
+        lineIds.forEach(id => { if(map.getLayer(id)) map.removeLayer(id); if(map.getSource(id)) map.removeSource(id); });
+        lineIds.length = 0;
+        for(let id in data) {
+            const lId = 'line-' + id;
+            map.addSource(lId, { 'type': 'geojson', 'data': { 'type': 'Feature', 'geometry': { 'type': 'LineString', 'coordinates': [data[id].start, data[id].end] } } });
+            map.addLayer({ 'id': lId, 'type': 'line', 'source': lId, 'paint': { 'line-color': '#ff0044', 'line-width': 2, 'line-dasharray': [2, 1] } });
+            lineIds.push(lId);
+        }
+    });
+map.on('zoom', () => {
+        const s = Math.min(Math.max(map.getZoom() * 4, 12), 45);
+        document.querySelectorAll('.uav-img').forEach(i => { i.style.width = s + 'px'; i.style.height = s + 'px'; });
+    });
+
+    function clearAll() { if(isAdmin) { db.ref('v26_mobile').remove(); db.ref('vectors').remove(); } }
+</script>
+</body>
+</html>
